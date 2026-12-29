@@ -1,0 +1,25 @@
+{
+	"schemaVersion": 1,
+	"id": "nopthep_elinotpohue",
+	"version": "${version}",
+	"name": "NoPthep Elinotpohue Companion",
+	"description": "Companion mod for Elinotpohue updates and crash reporting.",
+	"authors": [],
+	"contact": {},
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"main": [
+			"org.example.nopthep.NoPthepMod"
+		],
+		"client": [
+			"org.example.nopthep.NoPthepClient"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
