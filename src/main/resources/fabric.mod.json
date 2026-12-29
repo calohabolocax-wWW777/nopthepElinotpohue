@@ -16,6 +16,9 @@
 			"org.example.nopthep.NoPthepClient"
 		]
 	},
+	"mixins": [
+		"nopthep.mixins.json"
+	],
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~1.21.11",
