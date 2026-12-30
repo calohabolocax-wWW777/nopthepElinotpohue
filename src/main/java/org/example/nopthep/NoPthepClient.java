@@ -5,13 +5,12 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 
 public class NoPthepClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		NoPthepMod.LOGGER.info("NoPthep Elinotpohue Companion client initialized");
-		PayloadTypeRegistry.playS2C().register(UpdatePayload.ID, UpdatePayload.CODEC);
+		UpdateManager.initialize();
 		ClientPlayNetworking.registerGlobalReceiver(UpdatePayload.ID,
 			(payload, context) -> UpdateManager.request(context.client(), payload));
 

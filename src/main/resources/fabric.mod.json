@@ -7,7 +7,7 @@
 	"authors": [],
 	"contact": {},
 	"license": "MIT",
-	"environment": "client",
+	"environment": "*",
 	"entrypoints": {
 		"main": [
 			"org.example.nopthep.NoPthepMod"

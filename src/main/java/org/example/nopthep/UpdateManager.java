@@ -1,5 +1,7 @@
 package org.example.nopthep;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ConfirmScreen;
@@ -18,14 +20,21 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public final class UpdateManager {
 	private static final long MAX_JAR_BYTES = 50L * 1024L * 1024L;
+	private static final Pattern PENDING_NAME = Pattern.compile(
+		"^elinotpohue-[A-Za-z0-9._-]+-([0-9a-fA-F]{64})\\.jar\\.pending$");
 	private static final HttpClient HTTP = HttpClient.newBuilder()
 		.connectTimeout(Duration.ofSeconds(15))
 		.followRedirects(HttpClient.Redirect.NORMAL)
@@ -36,7 +45,7 @@ public final class UpdateManager {
 	private UpdateManager() {
 	}
 
-	private record PendingUpdate(Path file) {
+	private record PendingUpdate(Path file, String sha256) {
 	}
 
 	public static void request(MinecraftClient client, UpdatePayload payload) {
@@ -53,8 +62,49 @@ public final class UpdateManager {
 			client.setScreen(null);
 		},
 			Text.literal("Обновить Elinotpohue?"),
-			Text.literal("Версия: " + payload.version() + "\nSHA-256: " + payload.sha256()
-				+ "\n\nJar будет скачан и проверен. Замена произойдёт при закрытии игры.")));
+			Text.literal("URL: " + payload.url() + "\nВерсия: " + payload.version() + "\nSHA-256: " + payload.sha256()
+				+ "\n\nJar будет скачан и проверен. Замена произойдёт при закрытии игры или следующем запуске.")));
+	}
+
+	public static void initialize() {
+		Path directory = FabricLoader.getInstance().getGameDir().resolve("nopthep").resolve("updates");
+		List<Path> pendingFiles = listPendingFiles(directory);
+		if (pendingFiles.isEmpty()) {
+			return;
+		}
+
+		Path latest = pendingFiles.get(pendingFiles.size() - 1);
+		Matcher matcher = PENDING_NAME.matcher(latest.getFileName().toString());
+		if (!matcher.matches()) {
+			return;
+		}
+
+		PENDING.set(new PendingUpdate(latest, matcher.group(1)));
+		ensureShutdownHook();
+		applyPending();
+	}
+
+	private static List<Path> listPendingFiles(Path directory) {
+		if (!Files.isDirectory(directory)) {
+			return List.of();
+		}
+		try (Stream<Path> paths = Files.list(directory)) {
+			return paths.filter(Files::isRegularFile)
+				.filter(path -> PENDING_NAME.matcher(path.getFileName().toString()).matches())
+				.sorted(Comparator.comparingLong(UpdateManager::lastModified))
+				.toList();
+		} catch (IOException e) {
+			NoPthepMod.LOGGER.warn("Could not list pending Elinotpohue updates", e);
+			return List.of();
+		}
+	}
+
+	private static long lastModified(Path path) {
+		try {
+			return Files.getLastModifiedTime(path).toMillis();
+		} catch (IOException e) {
+			return 0L;
+		}
 	}
 
 	public static void download(UpdatePayload payload) {
@@ -71,28 +121,7 @@ public final class UpdateManager {
 	}
 
 	private static String validate(UpdatePayload payload) {
-		if (payload == null || payload.url() == null || payload.sha256() == null || payload.version() == null) {
-			return "Некорректный update payload.";
-		}
-
-		try {
-			URI uri = URI.create(payload.url());
-			if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
-				return "Разрешены только HTTPS URL без встроенных Credentials.";
-			}
-		} catch (IllegalArgumentException e) {
-			return "Некорректный URL обновления.";
-		}
-
-		if (!payload.sha256().matches("[0-9a-fA-F]{64}")) {
-			return "Ожидается SHA-256 из 64 hex-символов.";
-		}
-
-		if (!payload.version().matches("[A-Za-z0-9._-]{1,64}")) {
-			return "Некорректное имя версии.";
-		}
-
-		return null;
+		return payload == null ? "Некорректный update payload." : payload.validationError();
 	}
 
 	private static void downloadAsync(UpdatePayload payload) {
@@ -125,11 +154,13 @@ public final class UpdateManager {
 			validateJar(temporary);
 			String fileName = "elinotpohue-" + payload.version() + "-" + actualHash + ".jar.pending";
 			Path pending = directory.resolve(fileName);
-			Files.move(temporary, pending, StandardCopyOption.REPLACE_EXISTING);
-			temporary = null;
-			PENDING.set(new PendingUpdate(pending));
-			applyPending();
-			NoPthepMod.LOGGER.info("Verified Elinotpohue update {}; client restart is required", pending.getFileName());
+			synchronized (UpdateManager.class) {
+				Files.move(temporary, pending, StandardCopyOption.REPLACE_EXISTING);
+				temporary = null;
+				PENDING.set(new PendingUpdate(pending, actualHash));
+			}
+			NoPthepMod.LOGGER.info("Verified Elinotpohue update {}; update will be applied on shutdown or next launch",
+				pending.getFileName());
 			notify("Обновление Elinotpohue проверено. Перезапустите игру, чтобы применить его.");
 		} catch (Throwable e) {
 			if (temporary != null) {
@@ -171,6 +202,24 @@ public final class UpdateManager {
 		return HexFormat.of().formatHex(digest.digest());
 	}
 
+	private static String sha256(Path file) throws IOException {
+		try {
+			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			try (InputStream in = Files.newInputStream(file)) {
+				byte[] buffer = new byte[8192];
+				int read;
+				while ((read = in.read(buffer)) >= 0) {
+					if (read > 0) {
+						digest.update(buffer, 0, read);
+					}
+				}
+			}
+			return HexFormat.of().formatHex(digest.digest());
+		} catch (Exception e) {
+			throw new IOException(e);
+		}
+	}
+
 	private static void validateJar(Path jar) throws IOException {
 		try (ZipFile zip = new ZipFile(jar.toFile())) {
 			ZipEntry entry = zip.getEntry("fabric.mod.json");
@@ -187,8 +236,13 @@ public final class UpdateManager {
 				json = new String(data, StandardCharsets.UTF_8);
 			}
 
-			if (!json.matches("(?s).*\\\"id\\\"\\s*:\\s*\\\"elinotpohue\\\".*")) {
-				throw new IOException("Jar does not contain Elinotpohue mod id");
+			try {
+				JsonObject metadata = JsonParser.parseString(json).getAsJsonObject();
+				if (!metadata.has("id") || !"elinotpohue".equals(metadata.get("id").getAsString())) {
+					throw new IOException("Jar does not contain Elinotpohue mod id");
+				}
+			} catch (RuntimeException e) {
+				throw new IOException("Invalid fabric.mod.json", e);
 			}
 		}
 	}
@@ -199,7 +253,7 @@ public final class UpdateManager {
 		}
 	}
 
-	private static void applyPending() {
+	private static synchronized void applyPending() {
 		PendingUpdate update = PENDING.get();
 		if (update == null) {
 			return;
@@ -208,8 +262,15 @@ public final class UpdateManager {
 			PENDING.compareAndSet(update, null);
 			return;
 		}
+		List<Path> pendingFiles = listPendingFiles(update.file().getParent());
 
 		try {
+			String actualHash = sha256(update.file());
+			if (!actualHash.equalsIgnoreCase(update.sha256())) {
+				throw new IOException("Pending update SHA-256 mismatch");
+			}
+			validateJar(update.file());
+
 			Path current = findCurrentJar();
 			if (current == null) {
 				NoPthepMod.LOGGER.warn("Cannot apply update: running Elinotpohue jar was not found");
@@ -237,9 +298,19 @@ public final class UpdateManager {
 			}
 
 			NoPthepMod.LOGGER.info("Applied Elinotpohue update {}; previous jar saved as {}", target, backup);
-			PENDING.compareAndSet(update, null);
+			if (PENDING.compareAndSet(update, null)) {
+				for (Path path : pendingFiles) {
+					if (!path.equals(update.file())) {
+						try {
+							Files.deleteIfExists(path);
+						} catch (IOException e) {
+							NoPthepMod.LOGGER.warn("Could not remove superseded pending update {}", path, e);
+						}
+					}
+				}
+			}
 		} catch (Throwable e) {
-			NoPthepMod.LOGGER.warn("Could not apply Elinotpohue update on exit", e);
+			NoPthepMod.LOGGER.warn("Could not apply Elinotpohue update", e);
 		}
 	}
 
