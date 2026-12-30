@@ -23,8 +23,7 @@ public final class CompanionCrashGuard {
 		try {
 			String key = throwable.getClass().getName() + ":" + throwable.getMessage();
 			long now = System.currentTimeMillis();
-			Long previous = RECENT.put(key, now);
-			if (previous != null && now - previous < 1000L) {
+			if (isDuplicate(key, now)) {
 				return;
 			}
 
@@ -43,6 +42,11 @@ public final class CompanionCrashGuard {
 			NoPthepMod.LOGGER.warn("Crash report saved to {}", report);
 		} catch (Throwable ignored) {
 		}
+	}
+
+	static boolean isDuplicate(String key, long now) {
+		Long previous = RECENT.put(key, now);
+		return previous != null && now - previous < 1000L;
 	}
 
 	private static boolean containsElinotpohue(Throwable throwable) {

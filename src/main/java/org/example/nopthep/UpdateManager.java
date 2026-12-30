@@ -84,7 +84,7 @@ public final class UpdateManager {
 		applyPending();
 	}
 
-	private static List<Path> listPendingFiles(Path directory) {
+	static List<Path> listPendingFiles(Path directory) {
 		if (!Files.isDirectory(directory)) {
 			return List.of();
 		}
@@ -147,9 +147,7 @@ public final class UpdateManager {
 			temporary = directory.resolve("download-" + System.nanoTime() + ".part");
 			String actualHash = downloadTo(response.body(), temporary);
 
-			if (!actualHash.equalsIgnoreCase(payload.sha256())) {
-				throw new IOException("SHA-256 mismatch: expected " + payload.sha256() + ", got " + actualHash);
-			}
+			verifyHash(actualHash, payload.sha256());
 
 			validateJar(temporary);
 			String fileName = "elinotpohue-" + payload.version() + "-" + actualHash + ".jar.pending";
@@ -175,6 +173,10 @@ public final class UpdateManager {
 	}
 
 	private static String downloadTo(InputStream input, Path target) throws IOException {
+		return downloadTo(input, target, MAX_JAR_BYTES);
+	}
+
+	static String downloadTo(InputStream input, Path target, long maxBytes) throws IOException {
 		MessageDigest digest;
 		try {
 			digest = MessageDigest.getInstance("SHA-256");
@@ -191,8 +193,8 @@ public final class UpdateManager {
 					continue;
 				}
 				total += read;
-				if (total > MAX_JAR_BYTES) {
-					throw new IOException("Update jar exceeds 50 MiB limit");
+				if (total > maxBytes) {
+					throw new IOException("Update jar exceeds size limit");
 				}
 				digest.update(buffer, 0, read);
 				out.write(buffer, 0, read);
@@ -202,7 +204,7 @@ public final class UpdateManager {
 		return HexFormat.of().formatHex(digest.digest());
 	}
 
-	private static String sha256(Path file) throws IOException {
+	static String sha256(Path file) throws IOException {
 		try {
 			MessageDigest digest = MessageDigest.getInstance("SHA-256");
 			try (InputStream in = Files.newInputStream(file)) {
@@ -220,7 +222,13 @@ public final class UpdateManager {
 		}
 	}
 
-	private static void validateJar(Path jar) throws IOException {
+	static void verifyHash(String actualHash, String expectedHash) throws IOException {
+		if (!actualHash.equalsIgnoreCase(expectedHash)) {
+			throw new IOException("SHA-256 mismatch: expected " + expectedHash + ", got " + actualHash);
+		}
+	}
+
+	static void validateJar(Path jar) throws IOException {
 		try (ZipFile zip = new ZipFile(jar.toFile())) {
 			ZipEntry entry = zip.getEntry("fabric.mod.json");
 			if (entry == null) {
@@ -266,9 +274,7 @@ public final class UpdateManager {
 
 		try {
 			String actualHash = sha256(update.file());
-			if (!actualHash.equalsIgnoreCase(update.sha256())) {
-				throw new IOException("Pending update SHA-256 mismatch");
-			}
+			verifyHash(actualHash, update.sha256());
 			validateJar(update.file());
 
 			Path current = findCurrentJar();
@@ -284,18 +290,7 @@ public final class UpdateManager {
 			}
 			Path target = mods.resolve(fileName);
 			Path backup = mods.resolve(current.getFileName() + ".disabled-" + System.currentTimeMillis());
-			Files.move(current, backup);
-
-			try {
-				Files.move(update.file(), target);
-			} catch (Throwable moveFailure) {
-				try {
-					Files.move(backup, current);
-				} catch (Throwable restoreFailure) {
-					moveFailure.addSuppressed(restoreFailure);
-				}
-				throw moveFailure;
-			}
+			replaceJar(current, target, backup, update.file());
 
 			NoPthepMod.LOGGER.info("Applied Elinotpohue update {}; previous jar saved as {}", target, backup);
 			if (PENDING.compareAndSet(update, null)) {
@@ -311,6 +306,20 @@ public final class UpdateManager {
 			}
 		} catch (Throwable e) {
 			NoPthepMod.LOGGER.warn("Could not apply Elinotpohue update", e);
+		}
+	}
+
+	static void replaceJar(Path current, Path target, Path backup, Path pending) throws IOException {
+		Files.move(current, backup);
+		try {
+			Files.move(pending, target);
+		} catch (IOException | RuntimeException | Error moveFailure) {
+			try {
+				Files.move(backup, current);
+			} catch (Throwable restoreFailure) {
+				moveFailure.addSuppressed(restoreFailure);
+			}
+			throw moveFailure;
 		}
 	}
 
